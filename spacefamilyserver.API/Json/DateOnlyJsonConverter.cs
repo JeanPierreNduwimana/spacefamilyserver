@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -14,13 +13,15 @@ public sealed class DateOnlyJsonConverter : JsonConverter<DateOnly>
         if (string.IsNullOrWhiteSpace(s))
             return default;
 
-        if (DateOnly.TryParseExact(s, Format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
-            return d;
+        if (DateOnly.TryParseExact(s, Format, out var date))
+            return date;
 
-        // Fallback to general parse
-        return DateOnly.Parse(s, CultureInfo.InvariantCulture);
+        // Fallback to default parser
+        return DateOnly.Parse(s);
     }
 
     public override void Write(Utf8JsonWriter writer, DateOnly value, JsonSerializerOptions options)
-        => writer.WriteStringValue(value.ToString(Format, CultureInfo.InvariantCulture));
+    {
+        writer.WriteStringValue(value.ToString(Format));
+    }
 }

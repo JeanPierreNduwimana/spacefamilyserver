@@ -1,13 +1,13 @@
 using System.Net.Http.Headers;
 using Microsoft.AspNetCore.Http.Features;
-using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Http.Resilience;
+using Microsoft.Extensions.Options;
 using Serilog;
-
 using SpaceFamilyServer.Api.Options;
 using SpaceFamilyServer.Api.Services;
 using SpaceFamilyServer.Api.Json;
 using Polly;
+
 var builder = WebApplication.CreateBuilder(args);
 
 // ---- Logging (Serilog)
@@ -20,63 +20,75 @@ Log.Logger = new LoggerConfiguration()
 
 builder.Host.UseSerilog();
 
-// ---- Controllers + Swagger
+// ---- Controllers + JSON options
 builder.Services.AddControllers()
     .AddJsonOptions(o =>
     {
         o.JsonSerializerOptions.Converters.Add(new DateOnlyJsonConverter());
     });
+
+// ---- Swagger
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
-
-// Flyer parsing service
-builder.Services.AddScoped<IFlyerParserService, OpenAiFlyerParserService>();
 // ---- Health checks
 builder.Services.AddHealthChecks();
 
-
-// OpenAI options
-builder.Services.Configure<OpenAiOptions>(builder.Configuration.GetSection(OpenAiOptions.SectionName));
-// ---- Upload limits (15MB default; you can bind from config later)
+// ---- Upload limits (15 MB)
 builder.Services.Configure<FormOptions>(o =>
 {
     o.MultipartBodyLengthLimit = 15 * 1024 * 1024;
 });
 
-// ---- Options (OpenAI)
-builder.Services.Configure<OpenAIOptions>(builder.Configuration.GetSection(OpenAIOptions.SectionName));
+// ---- Options
+builder.Services.Configure<OpenAiOptions>(builder.Configuration.GetSection(OpenAiOptions.SectionName));
 
-// ---- HttpClient + Microsoft Resilience (instead of Polly.Extensions.Http)
+// ---- App services
+builder.Services.AddScoped<IFlyerParserService, OpenAiFlyerParserService>();
+
+// ---- HttpClient + Microsoft Resilience for OpenAI
 builder.Services.AddHttpClient("OpenAI", (sp, client) =>
 {
-    var opt = sp.GetRequiredService<IOptions<OpenAIOptions>>().Value;
+    var opt = sp.GetRequiredService<IOptions<OpenAiOptions>>().Value;
 
-    client.BaseAddress = new Uri(opt.BaseUrl);
+    if (string.IsNullOrWhiteSpace(opt.ApiKey))
+        throw new InvalidOperationException("OpenAI:ApiKey is missing. Configure it via User Secrets or environment variables.");
+
+    // Normalize BaseUrl to end with /v1/
+    var baseUri = NormalizeOpenAiBaseUri(opt.BaseUrl);
+    client.BaseAddress = baseUri;
 
     // Prefer resilience timeouts over HttpClient.Timeout to avoid conflicting timeout behavior.
     client.Timeout = Timeout.InfiniteTimeSpan;
-
-    if (string.IsNullOrWhiteSpace(opt.ApiKey))
-        throw new InvalidOperationException("OpenAI:ApiKey is missing. Use User Secrets or environment variable.");
 
     client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", opt.ApiKey);
 })
 .AddStandardResilienceHandler(options =>
 {
-    // Total time allowed for the entire request including retries
-    options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(60);
+    // Vision + structured outputs can be slower than typical REST calls.
+    options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(180);
+    options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(90);
 
-    // Per-attempt timeout (each try)
-    options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(30);
-
-    // Retry policy (transient faults)
     options.Retry.MaxRetryAttempts = 3;
     options.Retry.BackoffType = DelayBackoffType.Exponential;
-    options.Retry.Delay = TimeSpan.FromMilliseconds(200);
+    options.Retry.Delay = TimeSpan.FromMilliseconds(300);
+    options.Retry.ShouldHandle = args =>
+    {
+        if (args.Outcome.Exception is HttpRequestException)
+            return ValueTask.FromResult(true);
 
-    // Circuit breaker (avoid hammering a failing dependency)
-    options.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(60);
+        if (args.Outcome.Result is HttpResponseMessage r)
+        {
+            var code = (int)r.StatusCode;
+            if (code is 429 or 502 or 503 or 504)
+                return ValueTask.FromResult(true);
+        }
+
+        return ValueTask.FromResult(false);
+    };
+
+    // Circuit breaker: sampling duration must be >= 2x AttemptTimeout.
+    options.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(180);
     options.CircuitBreaker.FailureRatio = 0.5;
     options.CircuitBreaker.MinimumThroughput = 10;
     options.CircuitBreaker.BreakDuration = TimeSpan.FromSeconds(15);
@@ -95,14 +107,27 @@ app.MapControllers();
 
 app.Run();
 
-public sealed class OpenAIOptions
+static Uri NormalizeOpenAiBaseUri(string baseUrl)
 {
-    public const string SectionName = "OpenAI";
+    if (string.IsNullOrWhiteSpace(baseUrl))
+        return new Uri("https://api.openai.com/v1/");
 
-    public string ApiKey { get; init; } = "";
-    public string Model { get; init; } = "gpt-4.1-mini";
-    public string BaseUrl { get; init; } = "https://api.openai.com/v1";
+    var trimmed = baseUrl.Trim();
 
-    // Kept for compatibility with your appsettings; actual timeouts are configured in the resilience handler.
-    public int RequestTimeoutSeconds { get; init; } = 60;
+    // Ensure absolute
+    if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+        throw new InvalidOperationException($"Invalid OpenAI BaseUrl: {baseUrl}");
+
+    var path = uri.AbsolutePath.TrimEnd('/');
+
+    // Accept base like https://api.openai.com, https://api.openai.com/v1, https://api.openai.com/v1/
+    if (!path.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+        path = (path == "" || path == "/") ? "/v1" : path + "/v1";
+
+    var builder = new UriBuilder(uri)
+    {
+        Path = path + "/"
+    };
+
+    return builder.Uri;
 }

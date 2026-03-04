@@ -18,20 +18,17 @@ public sealed class FlyersController : ControllerBase
     private const long MaxBytes = 15L * 1024 * 1024;
 
     private readonly IFlyerParserService _parser;
-    private readonly ILogger<FlyersController> _logger;
 
-    public FlyersController(IFlyerParserService parser, ILogger<FlyersController> logger)
+    public FlyersController(IFlyerParserService parser)
     {
         _parser = parser;
-        _logger = logger;
     }
 
     [HttpPost("parse")]
     [RequestSizeLimit(MaxBytes)]
     [Consumes("multipart/form-data")]
     [ProducesResponseType(typeof(FlyerParseResponse), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<FlyerParseResponse>> Parse([FromForm] FlyerParseRequest request, CancellationToken ct)
     {
         if (request.Image is null || request.Image.Length == 0)
@@ -47,65 +44,37 @@ public sealed class FlyersController : ControllerBase
         using var ms = new MemoryStream();
         await stream.CopyToAsync(ms, ct);
 
+        var bytes = ms.ToArray();
         try
         {
-            var result = await _parser.ParseAsync(ms.ToArray(), request.Image.ContentType, ct);
+            var result = await _parser.ParseAsync(bytes, request.Image.ContentType, ct);
             return Ok(result);
         }
         catch (OpenAiApiException ex)
         {
-            // Map upstream errors to a sane HTTP response for clients.
-            // 400: schema/payload issue (developer action)
-            // 401/403: auth/billing/action needed
-            // 429: rate-limit/quota
-            // 5xx: upstream issues -> 503
-            var status = ex.StatusCode switch
-            {
-                400 => StatusCodes.Status400BadRequest,
-                401 => StatusCodes.Status401Unauthorized,
-                403 => StatusCodes.Status403Forbidden,
-                404 => StatusCodes.Status502BadGateway,
-                408 => StatusCodes.Status503ServiceUnavailable,
-                409 => StatusCodes.Status503ServiceUnavailable,
-                429 => StatusCodes.Status429TooManyRequests,
-                >= 500 and < 600 => StatusCodes.Status503ServiceUnavailable,
-                _ => StatusCodes.Status503ServiceUnavailable
-            };
+            // Map upstream errors to appropriate HTTP status codes
+            var status = ex.StatusCode >= 500
+                ? StatusCodes.Status503ServiceUnavailable
+                : ex.StatusCode;
 
-            _logger.LogError(ex, "OpenAI request failed. Status={Status} RequestId={RequestId}", ex.StatusCode, ex.RequestId);
+            var detail =
+                $"{ex.Message} (requestId={ex.RequestId})\n\n" +
+                "OpenAI response body:\n" +
+                (string.IsNullOrWhiteSpace(ex.ResponseBody) ? "<empty>" : ex.ResponseBody);
 
-            var details = new ProblemDetails
-            {
-                Title = "OpenAI request failed",
-                Status = status,
-                Detail = BuildDetail(ex)
-            };
-
-            return StatusCode(status, details);
+            return StatusCode(status, Problem(
+                title: "OpenAI request failed",
+                detail: detail,
+                statusCode: status
+            ));
         }
         catch (HttpRequestException ex)
         {
-            _logger.LogError(ex, "Network error while calling OpenAI.");
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
-            {
-                Title = "OpenAI upstream unavailable",
-                Status = StatusCodes.Status503ServiceUnavailable,
-                Detail = ex.Message
-            });
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, Problem(
+                title: "OpenAI request failed",
+                detail: ex.Message,
+                statusCode: StatusCodes.Status503ServiceUnavailable
+            ));
         }
-    }
-
-    private static string BuildDetail(OpenAiApiException ex)
-    {
-        // Keep the response body short in the client response (avoid flooding logs/UI).
-        var body = ex.ResponseBody ?? "";
-        if (body.Length > 4000)
-            body = body[..4000] + "…(truncated)";
-
-        var ridPart = string.IsNullOrWhiteSpace(ex.RequestId) ? "" : $" (requestId={ex.RequestId})";
-        if (string.IsNullOrWhiteSpace(body))
-            return ex.Message + ridPart;
-
-        return ex.Message + ridPart + "\n\nOpenAI response body:\n" + body;
     }
 }

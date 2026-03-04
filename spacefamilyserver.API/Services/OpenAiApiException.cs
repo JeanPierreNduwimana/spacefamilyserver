@@ -2,15 +2,15 @@ namespace SpaceFamilyServer.Api.Services;
 
 public sealed class OpenAiApiException : Exception
 {
-    public int StatusCode { get; }
-    public string? RequestId { get; }
-    public string? ResponseBody { get; }
-
-    public OpenAiApiException(int statusCode, string message, string? requestId = null, string? responseBody = null, Exception? inner = null)
-        : base(message, inner)
+    public OpenAiApiException(int statusCode, string? requestId, string? responseBody, string message)
+        : base(message)
     {
         StatusCode = statusCode;
         RequestId = requestId;
         ResponseBody = responseBody;
     }
+
+    public int StatusCode { get; }
+    public string? RequestId { get; }
+    public string? ResponseBody { get; }
 }
