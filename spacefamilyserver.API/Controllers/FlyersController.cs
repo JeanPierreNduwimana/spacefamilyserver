@@ -1,6 +1,7 @@
 using SpaceFamilyServer.Api.Dtos;
 using SpaceFamilyServer.Api.Services;
 using Microsoft.AspNetCore.Mvc;
+using SpaceFamilyServer.API.Services;
 
 namespace SpaceFamilyServer.Api.Controllers;
 
@@ -18,10 +19,13 @@ public sealed class FlyersController : ControllerBase
     private const long MaxBytes = 15L * 1024 * 1024;
 
     private readonly IFlyerParserService _parser;
+    private readonly IFlyersScraperService _scraper;
 
-    public FlyersController(IFlyerParserService parser)
+
+    public FlyersController(IFlyerParserService parser, IFlyersScraperService scraper)
     {
         _parser = parser;
+        _scraper = scraper;
     }
 
     [HttpPost("parse")]
@@ -77,4 +81,40 @@ public sealed class FlyersController : ControllerBase
             ));
         }
     }
+
+    /// <summary>
+    /// Returns the list of image URLs (one per flyer page) for the store's current flyer.
+    /// Example: GET /api/flyers/maxi/flyer-images
+    /// </summary>
+    [HttpGet("{storeSlug}/flyer-images")]
+    [ProducesResponseType(typeof(FlyerImagesResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status502BadGateway)]
+    public async Task<ActionResult<FlyerImagesResponse>> GetFlyerImages(string storeSlug, CancellationToken ct)
+    {
+        try
+        {
+            var result = await _scraper.GetCurrentFlyerImageUrlsAsync(storeSlug, ct);
+            return Ok(result);
+        }
+        catch (FlyerScraperException ex)
+        {
+            var status = ex.StatusCode is >= 400 and <= 599 ? ex.StatusCode : StatusCodes.Status502BadGateway;
+            return StatusCode(status, Problem(
+                title: "scraping failed",
+                detail: ex.Message,
+                statusCode: status
+            ));
+        }
+        catch (HttpRequestException ex)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, Problem(
+                title: "request failed",
+                detail: ex.Message,
+                statusCode: StatusCodes.Status503ServiceUnavailable
+            ));
+        }
+    }
+
+
 }

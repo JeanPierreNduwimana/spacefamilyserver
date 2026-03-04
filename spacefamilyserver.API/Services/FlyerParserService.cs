@@ -8,21 +8,21 @@ using SpaceFamilyServer.Api.Options;
 
 namespace SpaceFamilyServer.Api.Services;
 
-public sealed class OpenAiFlyerParserService : IFlyerParserService
+public sealed class FlyerParserService : IFlyerParserService
 {
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly OpenAiOptions _options;
-    private readonly ILogger<OpenAiFlyerParserService> _logger;
+    private readonly ILogger<FlyerParserService> _logger;
 
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = true
     };
 
-    public OpenAiFlyerParserService(
+    public FlyerParserService(
         IHttpClientFactory httpClientFactory,
         IOptions<OpenAiOptions> options,
-        ILogger<OpenAiFlyerParserService> logger)
+        ILogger<FlyerParserService> logger)
     {
         _httpClientFactory = httpClientFactory;
         _options = options.Value;

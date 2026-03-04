@@ -7,6 +7,7 @@ using SpaceFamilyServer.Api.Options;
 using SpaceFamilyServer.Api.Services;
 using SpaceFamilyServer.Api.Json;
 using Polly;
+using SpaceFamilyServer.API.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -42,9 +43,11 @@ builder.Services.Configure<FormOptions>(o =>
 
 // ---- Options
 builder.Services.Configure<OpenAiOptions>(builder.Configuration.GetSection(OpenAiOptions.SectionName));
+builder.Services.Configure<FlyersScraperOptions>(builder.Configuration.GetSection(FlyersScraperOptions.SectionName));
 
 // ---- App services
-builder.Services.AddScoped<IFlyerParserService, OpenAiFlyerParserService>();
+builder.Services.AddScoped<IFlyerParserService, FlyerParserService>();
+builder.Services.AddScoped<IFlyersScraperService, FlyersScraperService>();
 
 // ---- HttpClient + Microsoft Resilience for OpenAI
 builder.Services.AddHttpClient("OpenAI", (sp, client) =>
@@ -92,6 +95,51 @@ builder.Services.AddHttpClient("OpenAI", (sp, client) =>
     options.CircuitBreaker.FailureRatio = 0.5;
     options.CircuitBreaker.MinimumThroughput = 10;
     options.CircuitBreaker.BreakDuration = TimeSpan.FromSeconds(15);
+});
+
+// ---- HttpClient + Microsoft Resilience for Circulaires.com scraping
+builder.Services.AddHttpClient("Flyers", (sp, client) =>
+{
+    var opt = sp.GetRequiredService<IOptions<FlyersScraperOptions>>().Value;
+
+    client.BaseAddress = new Uri(string.IsNullOrWhiteSpace(opt.BaseUrl)
+        ? "https://www.circulaires.com/"
+        : opt.BaseUrl.TrimEnd('/') + "/");
+
+    // Prefer resilience timeouts over HttpClient.Timeout to avoid conflicting timeout behavior.
+    client.Timeout = Timeout.InfiniteTimeSpan;
+
+    // Some sites behave better with a real UA.
+    client.DefaultRequestHeaders.UserAgent.ParseAdd(opt.UserAgent);
+    client.DefaultRequestHeaders.Accept.ParseAdd("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+})
+.AddStandardResilienceHandler(options =>
+{
+    options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(60);
+    options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(30);
+
+    options.Retry.MaxRetryAttempts = 3;
+    options.Retry.BackoffType = DelayBackoffType.Exponential;
+    options.Retry.Delay = TimeSpan.FromMilliseconds(250);
+    options.Retry.ShouldHandle = args =>
+    {
+        if (args.Outcome.Exception is HttpRequestException)
+            return ValueTask.FromResult(true);
+
+        if (args.Outcome.Result is HttpResponseMessage r)
+        {
+            var code = (int)r.StatusCode;
+            if (code is 429 or 502 or 503 or 504)
+                return ValueTask.FromResult(true);
+        }
+
+        return ValueTask.FromResult(false);
+    };
+
+    options.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(90);
+    options.CircuitBreaker.FailureRatio = 0.5;
+    options.CircuitBreaker.MinimumThroughput = 10;
+    options.CircuitBreaker.BreakDuration = TimeSpan.FromSeconds(10);
 });
 
 var app = builder.Build();
