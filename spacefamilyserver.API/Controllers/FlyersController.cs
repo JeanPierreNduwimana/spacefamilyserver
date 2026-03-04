@@ -2,6 +2,7 @@ using SpaceFamilyServer.Api.Dtos;
 using SpaceFamilyServer.Api.Services;
 using Microsoft.AspNetCore.Mvc;
 using SpaceFamilyServer.API.Services;
+using Google.Cloud.Firestore;
 
 namespace SpaceFamilyServer.Api.Controllers;
 
@@ -116,5 +117,18 @@ public sealed class FlyersController : ControllerBase
         }
     }
 
+    [HttpGet("firestore-test")]
+    public async Task<IActionResult> FirestoreTest([FromServices] FirestoreDb db)
+    {
+        var doc = db.Collection("test").Document("connection");
+
+        await doc.SetAsync(new
+        {
+            message = "Firestore connection OK",
+            timestamp = Timestamp.GetCurrentTimestamp()
+        });
+
+        return Ok("Firestore write success");
+    }
 
 }

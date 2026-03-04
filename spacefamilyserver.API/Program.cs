@@ -8,6 +8,7 @@ using SpaceFamilyServer.Api.Services;
 using SpaceFamilyServer.Api.Json;
 using Polly;
 using SpaceFamilyServer.API.Services;
+using Google.Cloud.Firestore;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -20,6 +21,13 @@ Log.Logger = new LoggerConfiguration()
     .CreateLogger();
 
 builder.Host.UseSerilog();
+
+// Firestore
+builder.Services.AddSingleton(provider =>
+{
+    var projectId = builder.Configuration["Firebase:ProjectId"];
+    return FirestoreDb.Create(projectId);
+});
 
 // ---- Controllers + JSON options
 builder.Services.AddControllers()
